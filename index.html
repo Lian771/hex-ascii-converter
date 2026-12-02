@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hex → ASCII 转换器</title>
+  <style>
+    :root { --bg:#0b1020; --panel:#121a2d; --panel2:#18233a; --text:#f4f7fb; --muted:#9aa9c2; --line:#2b3b5d; --accent:#7cf0c2; --accent2:#5bd7ff; --danger:#ff8b9e; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; color:var(--text); background:radial-gradient(circle at 20% 0%,#1b3150 0,transparent 42%),var(--bg); font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    main { width:min(960px,calc(100% - 32px)); margin:0 auto; padding:64px 0 48px; }
+    .eyebrow { color:var(--accent); letter-spacing:.14em; text-transform:uppercase; font-size:.78rem; font-weight:700; }
+    h1 { margin:10px 0 12px; font-size:clamp(2rem,5vw,4rem); line-height:1.05; letter-spacing:-.04em; }
+    .intro { max-width:650px; color:var(--muted); margin:0 0 28px; font-size:1.08rem; }
+    .panel { background:linear-gradient(145deg,rgba(24,35,58,.96),rgba(18,26,45,.96)); border:1px solid var(--line); border-radius:24px; padding:28px; box-shadow:0 22px 60px rgba(0,0,0,.24); }
+    label { display:block; font-weight:700; margin-bottom:10px; }
+    textarea { width:100%; min-height:116px; resize:vertical; border:1px solid var(--line); border-radius:14px; color:var(--text); background:#0d1527; padding:16px; font:600 1.1rem/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; outline:none; transition:.2s; }
+    textarea:focus { border-color:var(--accent2); box-shadow:0 0 0 4px rgba(91,215,255,.12); }
+    .hint { color:var(--muted); font-size:.9rem; margin:9px 0 22px; }
+    .result { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:24px; }
+    .card { background:rgba(9,15,29,.64); border:1px solid var(--line); border-radius:16px; padding:18px; }
+    .card-title { color:var(--muted); font-size:.84rem; margin-bottom:9px; }
+    .value { min-height:32px; color:var(--accent); font:700 1.6rem/1.25 ui-monospace,SFMono-Regular,Menlo,monospace; word-break:break-all; }
+    .mapping { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-top:20px; }
+    .mapping div { border:1px solid var(--line); border-radius:12px; padding:12px; background:rgba(24,35,58,.55); }
+    .mapping small { color:var(--muted); display:block; margin-bottom:3px; }
+    .mapping strong { font:700 1.2rem ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .status { min-height:24px; color:var(--danger); margin-top:14px; }
+    .actions { display:flex; gap:12px; flex-wrap:wrap; margin-top:18px; }
+    button { border:0; border-radius:12px; padding:12px 18px; color:#07141a; background:var(--accent); font-weight:800; font-size:1rem; cursor:pointer; }
+    button.secondary { color:var(--text); background:#243452; }
+    button:disabled { cursor:not-allowed; opacity:.45; }
+    footer { color:var(--muted); margin-top:22px; font-size:.9rem; }
+    @media (max-width:650px) { main { padding-top:36px; } .panel { padding:20px; } .result { grid-template-columns:1fr; } .mapping { grid-template-columns:repeat(2,1fr); } }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="eyebrow">Byte utility · 01</div>
+    <h1>Hex → ASCII</h1>
+    <p class="intro">输入 8 个十六进制字节，先逐字节转成 ASCII 字符，再将 8 个字符按两位一组解析为 4 个字节的大写结果。</p>
+    <section class="panel">
+      <label for="hexInput">8 个十六进制字节</label>
+      <textarea id="hexInput" spellcheck="false" placeholder="例如：31 32 33 34 35 36 37 38"></textarea>
+      <div class="hint">支持空格、逗号或连续输入：31 32 33 34 35 36 37 38 · 每两个十六进制字符代表 1 个字节</div>
+      <div class="result">
+        <div class="card"><div class="card-title">ASCII 中间结果（8 字符）</div><div id="asciiOutput" class="value">—</div></div>
+        <div class="card"><div class="card-title">最终结果（4 字节，大写）</div><div id="hexOutput" class="value">—</div></div>
+      </div>
+      <div id="mapping" class="mapping"></div>
+      <div id="status" class="status" aria-live="polite"></div>
+      <div class="actions"><button id="copyBtn" disabled>复制最终结果</button><button id="clearBtn" class="secondary">清空</button></div>
+    </section>
+    <footer>提示：ASCII 中间结果必须由 0–9、A–F 组成，最终结果会自动转为大写。</footer>
+  </main>
+  <script>
+    const input = document.querySelector('#hexInput');
+    const asciiOutput = document.querySelector('#asciiOutput');
+    const hexOutput = document.querySelector('#hexOutput');
+    const mapping = document.querySelector('#mapping');
+    const status = document.querySelector('#status');
+    const copyBtn = document.querySelector('#copyBtn');
+    let currentResult = '';
+    function parseHex(value) {
+      const compact = value.replace(/[\s,，、:：-]+/g, '').toUpperCase();
+      if (!compact) return { bytes: [], compact };
+      if (!/^[0-9A-F]+$/.test(compact)) throw new Error('只能输入十六进制字符（0–9、A–F）。');
+      if (compact.length !== 16) throw new Error(`当前输入了 ${compact.length / 2} 个字节，需要正好 8 个字节。`);
+      const bytes = Array.from({length:8}, (_,i) => parseInt(compact.slice(i*2,i*2+2),16));
+      return { bytes, compact };
+    }
+    function render() {
+        mapping.innerHTML = ''; status.textContent = ''; currentResult = ''; copyBtn.disabled = true;
+      try {
+        const {bytes, compact} = parseHex(input.value);
+        if (!bytes.length) { asciiOutput.textContent='—'; hexOutput.textContent='—'; return; }
+        const ascii = String.fromCharCode(...bytes).toUpperCase();
+        for (let i=0; i<8; i++) {
+          const pair = ascii[i];
+          const cell = document.createElement('div');
+          cell.innerHTML = `<small>${compact.slice(i*2,i*2+2)} →</small><strong>${pair.replace(/</g,'&lt;').replace(/>/g,'&gt;')}</strong>`;
+          mapping.appendChild(cell);
+        }
+        asciiOutput.textContent = ascii;
+        if (!/^[0-9A-F]{8}$/.test(ascii)) throw new Error(`ASCII 中间结果为“${ascii}”，必须只包含 0–9 或 A–F 才能生成 4 个字节。`);
+        currentResult = ascii; hexOutput.textContent = currentResult; copyBtn.disabled = false;
+      } catch (error) { asciiOutput.textContent='—'; hexOutput.textContent='—'; status.textContent=error.message; }
+    }
+    input.addEventListener('input', render);
+    document.querySelector('#clearBtn').addEventListener('click', () => { input.value=''; render(); input.focus(); });
+    copyBtn.addEventListener('click', async () => { await navigator.clipboard.writeText(currentResult); const old=copyBtn.textContent; copyBtn.textContent='已复制'; setTimeout(()=>copyBtn.textContent=old,1200); });
+  </script>
+</body>
+</html>
