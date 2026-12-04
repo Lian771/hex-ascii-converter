@@ -31,6 +31,15 @@
     button.secondary { color:var(--text); background:#243452; }
     button:disabled { cursor:not-allowed; opacity:.45; }
     footer { color:var(--muted); margin-top:22px; font-size:.9rem; }
+    .batch { margin-bottom:24px; }
+    .batch h2 { margin:0 0 16px; font-size:1.4rem; }
+    .batch select { color:var(--text); background:#0d1527; border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; max-width:100%; }
+    .batch textarea { margin-bottom:16px; }
+    .batch input[type=file] { max-width:100%; }
+    .batch-table { max-height:360px; overflow:auto; }
+    .batch table { border-collapse:collapse; width:100%; text-align:left; }
+    .batch th, .batch td { padding:8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+    #batchStatus { color:var(--muted); }
     @media (max-width:650px) { main { padding-top:36px; } .panel { padding:20px; } .result { grid-template-columns:1fr; } .mapping { grid-template-columns:repeat(2,1fr); } }
   </style>
 </head>
@@ -39,6 +48,30 @@
     <div class="eyebrow">Byte utility · 01</div>
     <h1>Hex → ASCII</h1>
     <p class="intro">输入 8 个十六进制字节，先逐字节转成 ASCII 字符，再将 8 个字符按两位一组解析为 4 个字节的大写结果。</p>
+    <section class="panel batch" aria-labelledby="batchTitle">
+      <h2 id="batchTitle">批量导入和导出</h2>
+      <label for="batchFile">导入 UTF-8 文本（.txt）</label>
+      <input id="batchFile" type="file" accept=".txt,text/plain">
+      <p class="hint">导入会替换下方内容并立即转换。也可以直接粘贴多行。每行一组 8 字节，空行会跳过。</p>
+      <label for="batchInput">批量输入</label>
+      <textarea id="batchInput" spellcheck="false" placeholder="31 32 33 34 35 36 37 38&#10;41 42 43 44 45 46 30 31"></textarea>
+      <label for="exportFormat">导出格式</label>
+      <select id="exportFormat">
+        <option value="txt">TXT（仅成功结果，每行一组）</option>
+        <option value="csv">CSV（行号、结果和错误）</option>
+      </select>
+      <div class="actions">
+        <button id="batchConvert" type="button">批量转换</button>
+        <button id="batchExport" type="button" class="secondary" disabled>导出结果</button>
+      </div>
+      <p id="batchStatus" role="status"></p>
+      <div id="batchTable" class="batch-table" hidden>
+        <table aria-label="批量转换结果">
+          <thead><tr><th>行号</th><th>最终结果</th><th>错误</th></tr></thead>
+          <tbody id="batchRows"></tbody>
+        </table>
+      </div>
+    </section>
     <section class="panel">
       <label for="hexInput">8 个十六进制字节</label>
       <textarea id="hexInput" spellcheck="false" placeholder="例如：31 32 33 34 35 36 37 38"></textarea>
@@ -74,7 +107,7 @@
       try {
         const {bytes, compact} = parseHex(input.value);
         if (!bytes.length) { asciiOutput.textContent='—'; hexOutput.textContent='—'; return; }
-        const ascii = String.fromCharCode(...bytes).toUpperCase();
+        const ascii = toAscii(bytes);
         for (let i=0; i<8; i++) {
           const pair = ascii[i];
           const cell = document.createElement('div');
@@ -82,13 +115,122 @@
           mapping.appendChild(cell);
         }
         asciiOutput.textContent = ascii;
-        if (!/^[0-9A-F]{8}$/.test(ascii)) throw new Error(`ASCII 中间结果为“${ascii}”，必须只包含 0–9 或 A–F 才能生成 4 个字节。`);
+        validateAscii(ascii);
         currentResult = ascii; hexOutput.textContent = currentResult; copyBtn.disabled = false;
       } catch (error) { asciiOutput.textContent='—'; hexOutput.textContent='—'; status.textContent=error.message; }
     }
     input.addEventListener('input', render);
     document.querySelector('#clearBtn').addEventListener('click', () => { input.value=''; render(); input.focus(); });
     copyBtn.addEventListener('click', async () => { await navigator.clipboard.writeText(currentResult); const old=copyBtn.textContent; copyBtn.textContent='已复制'; setTimeout(()=>copyBtn.textContent=old,1200); });
+
+    function toAscii(bytes) {
+      return String.fromCharCode(...bytes).toUpperCase();
+    }
+
+    function validateAscii(ascii) {
+      if (!/^[0-9A-F]{8}$/.test(ascii)) throw new Error(`ASCII 中间结果为“${ascii}”，必须只包含 0–9 或 A–F 才能生成 4 个字节。`);
+    }
+
+    const batchInput = document.querySelector('#batchInput');
+    const batchFile = document.querySelector('#batchFile');
+    const batchConvert = document.querySelector('#batchConvert');
+    const batchExport = document.querySelector('#batchExport');
+    const exportFormat = document.querySelector('#exportFormat');
+    const batchStatus = document.querySelector('#batchStatus');
+    const batchTable = document.querySelector('#batchTable');
+    const batchRows = document.querySelector('#batchRows');
+    let results = [];
+    let successfulCount = 0;
+    let importVersion = 0;
+
+    function updateExportButton() {
+      batchExport.disabled = exportFormat.value === 'txt' ? !successfulCount : !results.length;
+    }
+
+    function resetBatch(message) {
+      results = [];
+      successfulCount = 0;
+      batchRows.replaceChildren();
+      batchTable.hidden = true;
+      batchStatus.textContent = message;
+      updateExportButton();
+    }
+
+    function convertBatch() {
+      resetBatch('');
+      const rows = document.createDocumentFragment();
+      batchInput.value.split(/\r\n|\r|\n/).forEach((value, index) => {
+        if (!value.trim()) return;
+        const entry = { line: index + 1, result: '', error: '' };
+        try {
+          const { bytes } = parseHex(value);
+          const ascii = toAscii(bytes);
+          validateAscii(ascii);
+          entry.result = ascii;
+          successfulCount++;
+        } catch (error) {
+          entry.error = error.message;
+        }
+        results.push(entry);
+        const row = document.createElement('tr');
+        for (const value of [entry.line, entry.result, entry.error]) {
+          const cell = document.createElement('td');
+          cell.textContent = value;
+          row.append(cell);
+        }
+        rows.append(row);
+      });
+      batchRows.append(rows);
+      batchTable.hidden = !results.length;
+      batchStatus.textContent = results.length
+        ? '成功 ' + successfulCount + ' 行，失败 ' + (results.length - successfulCount) + ' 行。'
+        : '请输入至少一行十六进制数据。';
+      updateExportButton();
+    }
+
+    batchFile.addEventListener('change', async () => {
+      const file = batchFile.files[0];
+      if (!file) return;
+      const version = ++importVersion;
+      batchFile.value = '';
+      resetBatch('正在读取文件…');
+      batchConvert.disabled = true;
+      try {
+        const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+        if (version !== importVersion) return;
+        batchInput.value = content;
+        convertBatch();
+      } catch {
+        if (version === importVersion) resetBatch('导入失败，请检查文件是否为 UTF-8 文本。');
+      } finally {
+        if (version === importVersion) batchConvert.disabled = false;
+      }
+    });
+
+    batchInput.addEventListener('input', () => {
+      importVersion++;
+      batchConvert.disabled = false;
+      resetBatch('输入已修改，请重新转换。');
+    });
+    batchConvert.addEventListener('click', convertBatch);
+    exportFormat.addEventListener('change', updateExportButton);
+    batchExport.addEventListener('click', () => {
+      const format = exportFormat.value;
+      const csv = format === 'csv';
+      const content = csv
+        ? '\uFEFF行号,最终结果,错误\r\n' + results.map(({ line, result, error }) =>
+            line + ',' + result + ',"' + error.replace(/"/g, '""') + '"').join('\r\n')
+        : results.filter(entry => entry.result).map(entry => entry.result).join('\r\n');
+      const type = (csv ? 'text/csv' : 'text/plain') + ';charset=utf-8';
+      const url = URL.createObjectURL(new Blob([content + '\r\n'], { type }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'hex-ascii-results.' + format;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
   </script>
 </body>
 </html>
